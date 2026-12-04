@@ -13,6 +13,7 @@ jobs:
         shell: python
         run: |
           from pathlib import Path
+          import base64
 
           Path("requirements.txt").write_text(
               "customtkinter==5.2.2\n"
@@ -25,918 +26,364 @@ jobs:
               encoding="utf-8",
           )
 
-          code = """import os
-import json
-import time
-import base64
-import shutil
-import tempfile
-import threading
-import subprocess
-from pathlib import Path
-import tkinter as tk
-from tkinter import filedialog, colorchooser
-
-import cv2
-import numpy as np
-import requests
-import yt_dlp
-import imageio_ffmpeg
-import customtkinter as ctk
-from PIL import Image, ImageDraw, ImageFont, ImageTk
-
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
-
-
-def get_ffmpeg_exe() -> str:
-    sys_ffmpeg = shutil.which("ffmpeg")
-    if sys_ffmpeg:
-        return sys_ffmpeg
-    return imageio_ffmpeg.get_ffmpeg_exe()
-
-
-def fmt_time(sec: float) -> str:
-    sec = max(0.0, float(sec or 0.0))
-    m = int(sec // 60)
-    s = int(sec % 60)
-    return f"{m:02d}:{s:02d}"
-
-
-def load_font(size: int) -> ImageFont.FreeTypeFont:
-    candidates = [
-        "C:/Windows/Fonts/arialbd.ttf",
-        "C:/Windows/Fonts/segoeui.ttf",
-        "C:/Windows/Fonts/calibrib.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    ]
-    for path in candidates:
-        if os.path.exists(path):
-            try:
-                return ImageFont.truetype(path, size=size)
-            except Exception:
-                pass
-    return ImageFont.load_default()
-
-
-class ReelCutApp(ctk.CTk):
-    def __init__(self):
-        super().__init__()
-        self.title("ReelCut Desktop — Автомонтаж Reels & TikTok з Gemini")
-        self.geometry("1280x820")
-        self.minsize(1100, 720)
-
-        self.ffmpeg_path = get_ffmpeg_exe()
-        self.work_dir = tempfile.mkdtemp(prefix="reelcut_")
-        self.config_path = Path.home() / ".reelcut_desktop.json"
-
-        self.video_path: str | None = None
-        self.cap: cv2.VideoCapture | None = None
-        self.fps: float = 30.0
-        self.total_frames: int = 0
-        self.duration: float = 0.0
-        self.current_time: float = 0.0
-        self.is_playing: bool = False
-        self.is_busy: bool = False
-
-        self.clips: list[dict] = []
-        self.active_clip_idx: int = 0
-
-        self.sub_style = tk.StringVar(value="hormozi")
-        self.sub_size = tk.IntVar(value=54)
-        self.sub_pos_y = tk.IntVar(value=76)
-        self.show_subs = tk.BooleanVar(value=True)
-        self.auto_subs = tk.BooleanVar(value=True)
-        self.accent_color = "#facc15"
-
-        self.api_key_var = tk.StringVar()
-        self.model_var = tk.StringVar(value="gemini-2.5-flash")
-        self.clip_count_var = tk.StringVar(value="3")
-        self.lang_var = tk.StringVar(value="uk")
-
-        self._load_settings()
-        self._build_ui()
-        self.protocol("WM_DELETE_WINDOW", self._on_close)
-
-    def _load_settings(self):
-        if self.config_path.exists():
-            try:
-                data = json.loads(self.config_path.read_text(encoding="utf-8"))
-                self.api_key_var.set(data.get("api_key", ""))
-                self.model_var.set(data.get("model", "gemini-2.5-flash"))
-            except Exception:
-                pass
-
-    def _save_settings(self):
-        try:
-            data = {
-                "api_key": self.api_key_var.get().strip(),
-                "model": self.model_var.get(),
-            }
-            self.config_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            self._set_status("Налаштування збережено.", ok=True)
-        except Exception as e:
-            self._set_status(f"Помилка збереження: {e}", error=True)
-
-    def _build_ui(self):
-        top = ctk.CTkFrame(self, height=56, corner_radius=0)
-        top.pack(fill="x", padx=0, pady=0)
-
-        ctk.CTkLabel(
-            top, text="ReelCut Desktop", font=ctk.CTkFont(size=18, weight="bold")
-        ).pack(side="left", padx=(16, 8), pady=12)
-        ctk.CTkLabel(
-            top, text="YouTube / MOV / MP4 -> 9:16 + Gemini", text_color="#a1a1aa"
-        ).pack(side="left", padx=4)
-
-        ctk.CTkOptionMenu(
-            top, values=["gemini-2.5-flash", "gemini-2.0-flash"], variable=self.model_var, width=155
-        ).pack(side="right", padx=(6, 16))
-        ctk.CTkButton(top, text="Зберегти ключ", width=110, command=self._save_settings).pack(side="right", padx=4)
-        ctk.CTkEntry(
-            top, textvariable=self.api_key_var, placeholder_text="Gemini API Key (AIza...)", show="*", width=230
-        ).pack(side="right", padx=4)
-
-        main = ctk.CTkFrame(self, fg_color="transparent")
-        main.pack(fill="both", expand=True, padx=12, pady=12)
-        main.grid_columnconfigure(0, weight=4)
-        main.grid_columnconfigure(1, weight=4)
-        main.grid_columnconfigure(2, weight=4)
-        main.grid_rowconfigure(0, weight=1)
-
-        col1 = ctk.CTkFrame(main)
-        col1.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-
-        ctk.CTkLabel(col1, text="01. ДЖЕРЕЛО ВІДЕО", font=ctk.CTkFont(size=13, weight="bold")).pack(
-            anchor="w", padx=14, pady=(12, 8)
-        )
-
-        self.url_entry = ctk.CTkEntry(col1, placeholder_text="Посилання YouTube, Shorts, TikTok, Reels...")
-        self.url_entry.pack(fill="x", padx=14, pady=(0, 8))
-
-        btn_row = ctk.CTkFrame(col1, fg_color="transparent")
-        btn_row.pack(fill="x", padx=14, pady=(0, 8))
-        self.btn_dl_url = ctk.CTkButton(
-            btn_row, text="Завантажити з URL", fg_color="#db2777", hover_color="#be185d", command=self._start_url_download
-        )
-        self.btn_dl_url.pack(side="left", fill="x", expand=True, padx=(0, 4))
-
-        self.btn_pick_file = ctk.CTkButton(
-            btn_row, text="Відкрити MOV / MP4", fg_color="#7c3aed", hover_color="#6d28d9", command=self._pick_local_file
-        )
-        self.btn_pick_file.pack(side="left", fill="x", expand=True, padx=(4, 0))
-
-        self.file_info_lbl = ctk.CTkLabel(col1, text="Файл не вибрано", text_color="#a1a1aa", wraplength=340)
-        self.file_info_lbl.pack(anchor="w", padx=14, pady=(2, 12))
-
-        ctk.CTkLabel(col1, text="02. ШІ-МОНТАЖ ТА СУБТИТРИ", font=ctk.CTkFont(size=13, weight="bold")).pack(
-            anchor="w", padx=14, pady=(6, 8)
-        )
-
-        opt_row = ctk.CTkFrame(col1, fg_color="transparent")
-        opt_row.pack(fill="x", padx=14, pady=(0, 8))
-        ctk.CTkLabel(opt_row, text="Кліпів:").pack(side="left", padx=(0, 4))
-        ctk.CTkOptionMenu(opt_row, values=["2", "3", "4", "5"], variable=self.clip_count_var, width=70).pack(
-            side="left", padx=(0, 12)
-        )
-        ctk.CTkLabel(opt_row, text="Мова:").pack(side="left", padx=(0, 4))
-        ctk.CTkOptionMenu(opt_row, values=["uk", "en"], variable=self.lang_var, width=80).pack(side="left")
-
-        ctk.CTkCheckBox(
-            col1, text="Автоматично згенерувати субтитри", variable=self.auto_subs
-        ).pack(anchor="w", padx=14, pady=(0, 10))
-
-        self.btn_ai = ctk.CTkButton(
-            col1,
-            text="Знайти моменти та субтитри з Gemini",
-            height=38,
-            fg_color="#8b5cf6",
-            hover_color="#7c3aed",
-            state="disabled",
-            command=lambda: self._start_ai(force_demo=False),
-        )
-        self.btn_ai.pack(fill="x", padx=14, pady=(0, 6))
-
-        self.btn_demo_ai = ctk.CTkButton(
-            col1,
-            text="Нарізати без API-ключа (Демо-режим)",
-            state="disabled",
-            command=lambda: self._start_ai(force_demo=True),
-        )
-        self.btn_demo_ai.pack(fill="x", padx=14, pady=(0, 12))
-
-        self.progress_bar = ctk.CTkProgressBar(col1)
-        self.progress_bar.pack(fill="x", padx=14, pady=(4, 6))
-        self.progress_bar.set(0)
-
-        self.status_lbl = ctk.CTkLabel(
-            col1, text="Готово до роботи.", text_color="#d4d4d8", wraplength=340, justify="left"
-        )
-        self.status_lbl.pack(anchor="w", padx=14, pady=(0, 10))
-
-        self.summary_box = ctk.CTkTextbox(col1, height=130)
-        self.summary_box.pack(fill="both", expand=True, padx=14, pady=(0, 14))
-        self.summary_box.insert("1.0", "Тут з'явиться висновок Gemini по відео...")
-        self.summary_box.configure(state="disabled")
-
-        col2 = ctk.CTkFrame(main)
-        col2.grid(row=0, column=1, sticky="nsew", padx=6)
-
-        hdr2 = ctk.CTkFrame(col2, fg_color="transparent")
-        hdr2.pack(fill="x", padx=14, pady=(12, 8))
-        ctk.CTkLabel(hdr2, text="03. ПЕРЕГЛЯД 9:16", font=ctk.CTkFont(size=13, weight="bold")).pack(side="left")
-        self.clip_badge = ctk.CTkLabel(hdr2, text="Кліп #1", text_color="#f472b6")
-        self.clip_badge.pack(side="right")
-
-        self.preview_w = 290
-        self.preview_h = 516
-        self.canvas = tk.Canvas(
-            col2, width=self.preview_w, height=self.preview_h, bg="#000000", highlightthickness=2, highlightbackground="#27272a"
-        )
-        self.canvas.pack(pady=4)
-
-        ctrl_row = ctk.CTkFrame(col2, fg_color="transparent")
-        ctrl_row.pack(fill="x", padx=14, pady=(8, 4))
-        self.btn_play = ctk.CTkButton(ctrl_row, text="Play", width=52, state="disabled", command=self._toggle_play)
-        self.btn_play.pack(side="left")
-
-        self.slider = ctk.CTkSlider(ctrl_row, from_=0, to=100, command=self._on_slider_move)
-        self.slider.set(0)
-        self.slider.pack(side="left", fill="x", expand=True, padx=8)
-
-        self.time_lbl = ctk.CTkLabel(ctrl_row, text="00:00 / 00:00", width=85)
-        self.time_lbl.pack(side="right")
-
-        self.btn_export = ctk.CTkButton(
-            col2,
-            text="Експортувати MP4 (1080x1920)",
-            height=40,
-            fg_color="#16a34a",
-            hover_color="#15803d",
-            state="disabled",
-            command=self._start_export,
-        )
-        self.btn_export.pack(fill="x", padx=14, pady=(8, 14))
-
-        col3 = ctk.CTkFrame(main)
-        col3.grid(row=0, column=2, sticky="nsew", padx=(6, 0))
-
-        hdr3 = ctk.CTkFrame(col3, fg_color="transparent")
-        hdr3.pack(fill="x", padx=14, pady=(12, 6))
-        ctk.CTkLabel(hdr3, text="04. НАЙКРАЩІ МОМЕНТИ", font=ctk.CTkFont(size=13, weight="bold")).pack(side="left")
-        self.btn_add_clip = ctk.CTkButton(
-            hdr3, text="+ Додати", width=75, height=26, state="disabled", command=self._add_manual_clip
-        )
-        self.btn_add_clip.pack(side="right")
-
-        self.clips_scroll = ctk.CTkScrollableFrame(col3, height=190)
-        self.clips_scroll.pack(fill="x", padx=14, pady=(0, 10))
-
-        hdr4 = ctk.CTkFrame(col3, fg_color="transparent")
-        hdr4.pack(fill="x", padx=14, pady=(4, 6))
-        ctk.CTkLabel(hdr4, text="05. СУБТИТРИ", font=ctk.CTkFont(size=13, weight="bold")).pack(side="left")
-        ctk.CTkCheckBox(hdr4, text="Показувати", variable=self.show_subs, command=self._render_current_frame).pack(
-            side="right"
-        )
-
-        style_row = ctk.CTkFrame(col3, fg_color="transparent")
-        style_row.pack(fill="x", padx=14, pady=(0, 6))
-        ctk.CTkOptionMenu(
-            style_row,
-            values=["hormozi", "clean"],
-            variable=self.sub_style,
-            width=105,
-            command=lambda _: self._render_current_frame(),
-        ).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(style_row, text="Колір акценту", width=110, command=self._pick_accent_color).pack(side="left")
-
-        sliders_row = ctk.CTkFrame(col3, fg_color="transparent")
-        sliders_row.pack(fill="x", padx=14, pady=(0, 6))
-        ctk.CTkLabel(sliders_row, text="Розмір:").pack(side="left")
-        s_size = ctk.CTkSlider(
-            sliders_row, from_=32, to=84, variable=self.sub_size, width=90, command=lambda _: self._render_current_frame()
-        )
-        s_size.pack(side="left", padx=(4, 10))
-        ctk.CTkLabel(sliders_row, text="Висота:").pack(side="left")
-        s_posy = ctk.CTkSlider(
-            sliders_row, from_=20, to=90, variable=self.sub_pos_y, width=90, command=lambda _: self._render_current_frame()
-        )
-        s_posy.pack(side="left", padx=4)
-
-        self.subs_scroll = ctk.CTkScrollableFrame(col3)
-        self.subs_scroll.pack(fill="both", expand=True, padx=14, pady=(0, 8))
-
-        self.btn_add_sub = ctk.CTkButton(
-            col3, text="+ Додати рядок субтитрів", state="disabled", command=self._add_subtitle_line
-        )
-        self.btn_add_sub.pack(fill="x", padx=14, pady=(0, 14))
-
-    def _set_status(self, text: str, error: bool = False, ok: bool = False, progress: float | None = None):
-        def _upd():
-            color = "#fca5a5" if error else ("#86efac" if ok else "#d4d4d8")
-            self.status_lbl.configure(text=text, text_color=color)
-            if progress is not None:
-                self.progress_bar.set(max(0.0, min(1.0, progress)))
-
-        self.after(0, _upd)
-
-    def _set_busy(self, busy: bool):
-        self.is_busy = busy
-        state = "disabled" if busy else "normal"
-        self.after(0, lambda: self.btn_dl_url.configure(state=state))
-        self.after(0, lambda: self.btn_pick_file.configure(state=state))
-        if self.video_path:
-            self.after(0, lambda: self.btn_ai.configure(state=state))
-            self.after(0, lambda: self.btn_demo_ai.configure(state=state))
-            self.after(0, lambda: self.btn_export.configure(state=state))
-
-    def _pick_local_file(self):
-        if self.is_busy:
-            return
-        path = filedialog.askopenfilename(
-            title="Виберіть відеофайл",
-            filetypes=[("Відеофайли", "*.mp4 *.mov *.mkv *.avi *.webm *.m4v"), ("Усі файли", "*.*")],
-        )
-        if not path:
-            return
-        threading.Thread(target=self._prepare_local_file_worker, args=(path,), daemon=True).start()
-
-    def _prepare_local_file_worker(self, src_path: str):
-        self._set_busy(True)
-        try:
-            ext = Path(src_path).suffix.lower()
-            target_path = src_path
-            if ext != ".mp4":
-                self._set_status(f"Конвертую {ext} у сумісний MP4 (H.264 + AAC)...", progress=0.25)
-                out_mp4 = os.path.join(self.work_dir, f"converted_{int(time.time())}.mp4")
-                cmd = [
-                    self.ffmpeg_path,
-                    "-y",
-                    "-i",
-                    src_path,
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "fast",
-                    "-crf",
-                    "22",
-                    "-c:a",
-                    "aac",
-                    "-movflags",
-                    "+faststart",
-                    out_mp4,
-                ]
-                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                if proc.returncode != 0 or not os.path.exists(out_mp4):
-                    raise RuntimeError("FFmpeg не зміг перекодувати файл.")
-                target_path = out_mp4
-
-            self.after(0, lambda: self._open_video_in_player(target_path, Path(src_path).name))
-        except Exception as e:
-            self._set_status(f"Помилка відкриття файлу: {e}", error=True, progress=0.0)
-        finally:
-            self._set_busy(False)
-
-    def _start_url_download(self):
-        if self.is_busy:
-            return
-        url = self.url_entry.get().strip()
-        if not url:
-            self._set_status("Вставте посилання на відео.", error=True)
-            return
-        if not url.startswith(("http://", "https://")):
-            url = "https://" + url
-            self.url_entry.delete(0, "end")
-            self.url_entry.insert(0, url)
-        threading.Thread(target=self._download_url_worker, args=(url,), daemon=True).start()
-
-    def _download_url_worker(self, url: str):
-        self._set_busy(True)
-        self._set_status("Завантажую відео через yt-dlp...", progress=0.15)
-        try:
-            out_tmpl = os.path.join(self.work_dir, f"dl_{int(time.time())}.%(ext)s")
-
-            def hook(d):
-                if d.get("status") == "downloading":
-                    total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
-                    dl = d.get("downloaded_bytes") or 0
-                    if total > 0:
-                        pct = 0.15 + 0.7 * (dl / total)
-                        self._set_status(f"Завантаження: {int((dl / total) * 100)}%", progress=pct)
-
-            ydl_opts = {
-                "format": "bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]/best",
-                "outtmpl": out_tmpl,
-                "merge_output_format": "mp4",
-                "ffmpeg_location": self.ffmpeg_path,
-                "noplaylist": True,
-                "quiet": True,
-                "progress_hooks": [hook],
-            }
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-                title = info.get("title") or "downloaded_video"
-                filename = ydl.prepare_filename(info)
-
-            base_no_ext = os.path.splitext(filename)[0]
-            mp4_candidate = base_no_ext + ".mp4"
-            final_file = mp4_candidate if os.path.exists(mp4_candidate) else filename
-
-            if not os.path.exists(final_file):
-                raise RuntimeError("Файл не знайдено після завантаження.")
-
-            self.after(0, lambda: self._open_video_in_player(final_file, f"{title[:40]}.mp4"))
-        except Exception as e:
-            self._set_status(f"Помилка завантаження URL: {e}", error=True, progress=0.0)
-        finally:
-            self._set_busy(False)
-
-    def _open_video_in_player(self, path: str, display_name: str):
-        self.is_playing = False
-        self.btn_play.configure(text="Play")
-        if self.cap is not None:
-            self.cap.release()
-
-        cap = cv2.VideoCapture(path)
-        if not cap.isOpened():
-            self._set_status("Не вдалося прочитати відеопотік.", error=True)
-            return
-
-        self.cap = cap
-        self.video_path = path
-        self.fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        self.total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        self.duration = (self.total_frames / self.fps) if self.fps > 0 else 10.0
-
-        mb = os.path.getsize(path) / (1024 * 1024)
-        self.file_info_lbl.configure(text=f"{display_name} ({mb:.1f} MB | {fmt_time(self.duration)})")
-
-        for btn in (self.btn_ai, self.btn_demo_ai, self.btn_play, self.btn_export, self.btn_add_clip, self.btn_add_sub):
-            btn.configure(state="normal")
-
-        self.clips = [
-            {
-                "title": "Повне відео",
-                "score": 90,
-                "reason": "Готово до аналізу Gemini або ручного монтажу.",
-                "start": 0.0,
-                "end": round(min(self.duration, 30.0), 1),
-                "subtitles": [],
-            }
-        ]
-        self._select_clip(0)
-        self._set_status(f"Відео відкрито ({fmt_time(self.duration)}).", ok=True, progress=1.0)
-
-    def _start_ai(self, force_demo: bool):
-        if self.is_busy or not self.video_path:
-            return
-        threading.Thread(target=self._ai_worker, args=(force_demo,), daemon=True).start()
-
-    def _ai_worker(self, force_demo: bool):
-        self._set_busy(True)
-        count = int(self.clip_count_var.get())
-        lang = self.lang_var.get()
-        want_subs = self.auto_subs.get()
-        api_key = self.api_key_var.get().strip()
-
-        try:
-            if force_demo or not api_key:
-                self._set_status("Генерую демо-моменти та субтитри...", progress=0.5)
-                time.sleep(0.3)
-                dur = max(4.0, self.duration)
-                step = dur / count
-                phrases = (
-                    ["Watch this hook!", "The main secret", "Save this video"]
-                    if lang == "en"
-                    else ["Дивись цей момент!", "Головний секрет тут", "Зберігай у закладки"]
-                )
-                clips = []
-                for i in range(count):
-                    s = round(i * step, 1)
-                    e = round(min(dur, (i + 1) * step), 1)
-                    mid = round((s + e) / 2, 1)
-                    subs = (
-                        [
-                            {"start": round(s + 0.1, 1), "end": mid, "text": phrases[i % len(phrases)]},
-                            {"start": mid, "end": round(max(mid + 0.4, e - 0.1), 1), "text": "Reels / TikTok 9:16"},
-                        ]
-                        if want_subs
-                        else []
-                    )
-                    clips.append(
-                        {
-                            "title": f"Момент #{i + 1}",
-                            "score": 95 - i * 3,
-                            "reason": "Автоматично виділений сегмент (демо-режим).",
-                            "start": s,
-                            "end": e,
-                            "subtitles": subs,
-                        }
-                    )
-                res = {
-                    "hasExistingSubtitles": False,
-                    "summary": "Демо-режим: відео розбито на рівні сегменти з тестовими субтитрами.",
-                    "clips": clips,
-                }
-                self.after(0, lambda: self._apply_ai_result(res))
-                self._set_status("Демо-монтаж завершено.", ok=True, progress=1.0)
-                return
-
-            mb = os.path.getsize(self.video_path) / (1024 * 1024)
-            parts = []
-
-            if mb <= 14.5:
-                self._set_status(f"Кодую відео ({mb:.1f} MB) для Gemini...", progress=0.25)
-                with open(self.video_path, "rb") as f:
-                    b64 = base64.b64encode(f.read()).decode("ascii")
-                parts.append({"inline_data": {"mime_type": "video/mp4", "data": b64}})
-            else:
-                self._set_status("Відео > 14.5 MB: витягую ключові кадри...", progress=0.25)
-                cap = cv2.VideoCapture(self.video_path)
-                n_frames = 14
-                step = self.duration / n_frames
-                for idx in range(n_frames):
-                    t = min(self.duration - 0.1, idx * step + 0.1)
-                    cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
-                    ok, frame = cap.read()
-                    if ok:
-                        frame = cv2.resize(frame, (360, 640))
-                        _, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 70])
-                        b64 = base64.b64encode(buf.tobytes()).decode("ascii")
-                        parts.append({"text": f"[Кадр на {t:.1f} сек]"})
-                        parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64}})
-                cap.release()
-
-            prompt = (
-                f"Проаналізуй відео тривалістю {self.duration:.1f} сек.\\n"
-                f"1. Визнач, чи є у відео вшиті субтитри (hasExistingSubtitles).\\n"
-                f"2. Виділи {count} найкращих моментів для Reels/TikTok (start, end, title, score, reason).\\n"
-                f"3. Якщо autoSubs={want_subs} і субтитрів немає — додай короткі субтитри (мова: {lang}) з точними таймкодами start/end у межах кліпу.\\n"
-                'Поверни ТІЛЬКИ JSON у форматі: {"hasExistingSubtitles":false,"summary":"...","clips":[{"title":"...","score":92,"reason":"...","start":0.0,"end":10.0,"subtitles":[{"start":0.2,"end":3.0,"text":"..."}]}]}'
-            )
-            parts.append({"text": prompt})
-
-            model = self.model_var.get()
-            self._set_status(f"Аналізую через {model}...", progress=0.65)
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-            resp = requests.post(
-                url,
-                json={
-                    "contents": [{"parts": parts}],
-                    "generationConfig": {"responseMimeType": "application/json"},
-                },
-                timeout=120,
-            )
-            data = resp.json()
-            if resp.status_code != 200:
-                msg = data.get("error", {}).get("message", f"HTTP {resp.status_code}")
-                raise RuntimeError(msg)
-
-            raw_text = data["candidates"][0]["content"]["parts"][0]["text"]
-            clean_json = raw_text.replace("```json", "").replace("```", "").strip()
-            parsed = json.loads(clean_json)
-
-            self.after(0, lambda: self._apply_ai_result(parsed))
-            self._set_status("Аналіз Gemini успішно завершено!", ok=True, progress=1.0)
-        except Exception as e:
-            self._set_status(f"Помилка Gemini: {e}", error=True, progress=0.0)
-        finally:
-            self._set_busy(False)
-
-    def _apply_ai_result(self, res: dict):
-        self.summary_box.configure(state="normal")
-        self.summary_box.delete("1.0", "end")
-        self.summary_box.insert("1.0", res.get("summary", "Готово."))
-        self.summary_box.configure(state="disabled")
-
-        raw_clips = res.get("clips") or []
-        if raw_clips:
-            self.clips = []
-            for i, c in enumerate(raw_clips):
-                s = max(0.0, float(c.get("start", 0.0)))
-                e = min(self.duration, float(c.get("end", self.duration)))
-                if e <= s:
-                    e = min(self.duration, s + 5.0)
-                self.clips.append(
-                    {
-                        "title": c.get("title") or f"Момент #{i + 1}",
-                        "score": int(c.get("score", 90)),
-                        "reason": c.get("reason", ""),
-                        "start": round(s, 1),
-                        "end": round(e, 1),
-                        "subtitles": c.get("subtitles") or [],
-                    }
-                )
-            self._select_clip(0)
-
-    def _select_clip(self, idx: int):
-        if not self.clips:
-            return
-        self.active_clip_idx = max(0, min(len(self.clips) - 1, idx))
-        c = self.clips[self.active_clip_idx]
-        self.clip_badge.configure(text=f"Кліп #{self.active_clip_idx + 1} ({fmt_time(c['start'])}-{fmt_time(c['end'])})")
-        self.current_time = c["start"]
-        self._rebuild_clips_list()
-        self._rebuild_subs_list()
-        self._render_current_frame()
-
-    def _rebuild_clips_list(self):
-        for w in self.clips_scroll.winfo_children():
-            w.destroy()
-        for i, c in enumerate(self.clips):
-            active = i == self.active_clip_idx
-            card = ctk.CTkFrame(
-                self.clips_scroll,
-                fg_color="#2e1065" if active else "#1f1f23",
-                border_width=1,
-                border_color="#ec4899" if active else "#3f3f46",
-            )
-            card.pack(fill="x", pady=3)
-            btn = ctk.CTkButton(
-                card,
-                text=f"{i + 1}. {c['title']}  [{c['start']}s-{c['end']}s] | {c['score']}/100",
-                fg_color="transparent",
-                hover_color="#3b0764",
-                anchor="w",
-                command=lambda index=i: self._select_clip(index),
-            )
-            btn.pack(fill="x", padx=4, pady=2)
-
-    def _rebuild_subs_list(self):
-        for w in self.subs_scroll.winfo_children():
-            w.destroy()
-        if not self.clips:
-            return
-        subs = self.clips[self.active_clip_idx].get("subtitles", [])
-        for i, s in enumerate(subs):
-            row = ctk.CTkFrame(self.subs_scroll, fg_color="#1f1f23")
-            row.pack(fill="x", pady=3)
-
-            top_r = ctk.CTkFrame(row, fg_color="transparent")
-            top_r.pack(fill="x", padx=6, pady=(4, 2))
-            ctk.CTkLabel(top_r, text=f"{s['start']}s -> {s['end']}s", text_color="#a1a1aa", font=ctk.CTkFont(size=11)).pack(
-                side="left"
-            )
-            ctk.CTkButton(
-                top_r,
-                text="X",
-                width=24,
-                height=20,
-                fg_color="#7f1d1d",
-                hover_color="#991b1b",
-                command=lambda index=i: self._delete_sub(index),
-            ).pack(side="right")
-
-            ent = ctk.CTkEntry(row)
-            ent.insert(0, s.get("text", ""))
-            ent.pack(fill="x", padx=6, pady=(0, 6))
-            ent.bind("<KeyRelease>", lambda e, index=i, widget=ent: self._on_sub_text_edit(index, widget.get()))
-
-    def _on_sub_text_edit(self, idx: int, new_text: str):
-        subs = self.clips[self.active_clip_idx]["subtitles"]
-        if 0 <= idx < len(subs):
-            subs[idx]["text"] = new_text
-            self._render_current_frame()
-
-    def _delete_sub(self, idx: int):
-        subs = self.clips[self.active_clip_idx]["subtitles"]
-        if 0 <= idx < len(subs):
-            subs.pop(idx)
-            self._rebuild_subs_list()
-            self._render_current_frame()
-
-    def _add_manual_clip(self):
-        s = round(self.current_time, 1)
-        e = round(min(self.duration, s + 10.0), 1)
-        self.clips.append(
-            {"title": f"Ручний #{len(self.clips) + 1}", "score": 90, "reason": "Додано вручну", "start": s, "end": e, "subtitles": []}
-        )
-        self._select_clip(len(self.clips) - 1)
-
-    def _add_subtitle_line(self):
-        if not self.clips:
-            return
-        c = self.clips[self.active_clip_idx]
-        s = round(self.current_time, 1)
-        e = round(min(c["end"], s + 2.5), 1)
-        c["subtitles"].append({"start": s, "end": e, "text": "Новий субтитр"})
-        self._rebuild_subs_list()
-        self._render_current_frame()
-
-    def _pick_accent_color(self):
-        rgb, hex_code = colorchooser.askcolor(color=self.accent_color, title="Колір активного слова")
-        if hex_code:
-            self.accent_color = hex_code
-            self._render_current_frame()
-
-    def _compose_9x16_pil(self, bgr_frame, t_sec: float, out_w: int, out_h: int) -> Image.Image:
-        rgb = cv2.cvtColor(bgr_frame, cv2.COLOR_BGR2RGB)
-        img = Image.fromarray(rgb)
-        sw, sh = img.size
-        target_ratio = out_w / out_h
-        src_ratio = sw / sh
-
-        if src_ratio > target_ratio:
-            new_w = int(sh * target_ratio)
-            left = (sw - new_w) // 2
-            img = img.crop((left, 0, left + new_w, sh))
-        else:
-            new_h = int(sw / target_ratio)
-            top = (sh - new_h) // 2
-            img = img.crop((0, top, sw, top + new_h))
-
-        img = img.resize((out_w, out_h), Image.Resampling.LANCZOS)
-
-        if self.show_subs.get() and self.clips:
-            subs = self.clips[self.active_clip_idx].get("subtitles", [])
-            active_sub = next((x for x in subs if x["start"] <= t_sec <= x["end"]), None)
-            if active_sub and active_sub.get("text", "").strip():
-                self._draw_subtitle_on_pil(img, active_sub, t_sec, out_w, out_h)
-
-        return img
-
-    def _draw_subtitle_on_pil(self, img: Image.Image, sub: dict, t_sec: float, w: int, h: int):
-        draw = ImageDraw.Draw(img)
-        words = sub["text"].strip().split()
-        if not words:
-            return
-        dur = max(0.1, sub["end"] - sub["start"])
-        prog = max(0.0, min(1.0, (t_sec - sub["start"]) / dur))
-        hi_idx = min(len(words) - 1, int(prog * len(words)))
-
-        scale = w / 1080.0
-        font_px = max(14, int(self.sub_size.get() * scale))
-        font = load_font(font_px)
-        y = int((self.sub_pos_y.get() / 100.0) * h)
-
-        upper_words = [wd.upper() for wd in words]
-        full_text = " ".join(upper_words)
-        bbox = draw.textbbox((0, 0), full_text, font=font)
-        total_w = bbox[2] - bbox[0]
-        x = (w - min(total_w, w - int(40 * scale))) // 2
-
-        stroke_w = max(2, int(6 * scale)) if self.sub_style.get() == "hormozi" else 0
-        for i, wd in enumerate(upper_words):
-            piece = wd + (" " if i < len(upper_words) - 1 else "")
-            fill = self.accent_color if i == hi_idx else "#ffffff"
-            draw.text(
-                (x, y),
-                piece,
-                font=font,
-                fill=fill,
-                anchor="lm",
-                stroke_width=stroke_w,
-                stroke_fill="#000000" if stroke_w > 0 else None,
-            )
-            wb = draw.textbbox((0, 0), piece, font=font)
-            x += wb[2] - wb[0]
-
-    def _render_current_frame(self):
-        if self.cap is None or not self.clips:
-            return
-        c = self.clips[self.active_clip_idx]
-        self.cap.set(cv2.CAP_PROP_POS_MSEC, self.current_time * 1000.0)
-        ok, frame = self.cap.read()
-        if not ok:
-            return
-
-        pil_img = self._compose_9x16_pil(frame, self.current_time, self.preview_w, self.preview_h)
-        self._canvas_img = ImageTk.PhotoImage(pil_img)
-        self.canvas.delete("all")
-        self.canvas.create_image(0, 0, anchor="nw", image=self._canvas_img)
-
-        clip_dur = max(0.1, c["end"] - c["start"])
-        rel = max(0.0, self.current_time - c["start"])
-        self.slider.set(min(100.0, (rel / clip_dur) * 100.0))
-        self.time_lbl.configure(text=f"{fmt_time(rel)} / {fmt_time(clip_dur)}")
-
-    def _on_slider_move(self, val):
-        if not self.clips or self.cap is None:
-            return
-        c = self.clips[self.active_clip_idx]
-        clip_dur = max(0.1, c["end"] - c["start"])
-        self.current_time = c["start"] + (float(val) / 100.0) * clip_dur
-        self._render_current_frame()
-
-    def _toggle_play(self):
-        if self.cap is None or not self.clips:
-            return
-        self.is_playing = not self.is_playing
-        self.btn_play.configure(text="Pause" if self.is_playing else "Play")
-        if self.is_playing:
-            self._play_loop()
-
-    def _play_loop(self):
-        if not self.is_playing or not self.clips:
-            return
-        c = self.clips[self.active_clip_idx]
-        step = 1.0 / min(30.0, max(15.0, self.fps))
-        self.current_time += step
-        if self.current_time >= c["end"]:
-            self.current_time = c["start"]
-        self._render_current_frame()
-        self.after(int(step * 1000), self._play_loop)
-
-    def _start_export(self):
-        if self.is_busy or not self.video_path or not self.clips:
-            return
-        save_path = filedialog.asksaveasfilename(
-            title="Зберегти готовий Reels (9:16)",
-            defaultextension=".mp4",
-            initialfile=f"reel_clip_{self.active_clip_idx + 1}.mp4",
-            filetypes=[("MP4 Video", "*.mp4")],
-        )
-        if not save_path:
-            return
-        self.is_playing = False
-        self.btn_play.configure(text="Play")
-        threading.Thread(target=self._export_worker, args=(save_path,), daemon=True).start()
-
-    def _export_worker(self, save_path: str):
-        self._set_busy(True)
-        c = self.clips[self.active_clip_idx]
-        start_s, end_s = c["start"], c["end"]
-        out_w, out_h = 1080, 1920
-
-        try:
-            self._set_status("Рендерю вертикальне відео 1080x1920...", progress=0.1)
-            cap = cv2.VideoCapture(self.video_path)
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-            start_frame = int(start_s * fps)
-            end_frame = int(end_s * fps)
-            total = max(1, end_frame - start_frame)
-
-            raw_silent = os.path.join(self.work_dir, f"silent_{int(time.time())}.mp4")
-            writer = cv2.VideoWriter(raw_silent, cv2.VideoWriter_fourcc(*"mp4v"), fps, (out_w, out_h))
-
-            cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
-            for idx in range(total):
-                ok, frame = cap.read()
-                if not ok:
-                    break
-                t_sec = start_s + (idx / fps)
-                pil_frame = self._compose_9x16_pil(frame, t_sec, out_w, out_h)
-                bgr_out = cv2.cvtColor(np.array(pil_frame), cv2.COLOR_RGB2BGR)
-                writer.write(bgr_out)
-                if idx % 15 == 0:
-                    self._set_status(f"Рендер кадрів: {int((idx / total) * 75)}%", progress=0.1 + 0.7 * (idx / total))
-
-            writer.release()
-            cap.release()
-
-            self._set_status("Об'єдную відео та звук у фінальний MP4...", progress=0.88)
-            cmd = [
-                self.ffmpeg_path,
-                "-y",
-                "-i",
-                raw_silent,
-                "-ss",
-                str(start_s),
-                "-to",
-                str(end_s),
-                "-i",
-                self.video_path,
-                "-map",
-                "0:v:0",
-                "-map",
-                "1:a:0?",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "20",
-                "-c:a",
-                "aac",
-                "-shortest",
-                "-movflags",
-                "+faststart",
-                save_path,
-            ]
-            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            if proc.returncode != 0:
-                raise RuntimeError("Помилка фінального кодування FFmpeg.")
-
-            self._set_status(f"Готово! Збережено: {Path(save_path).name}", ok=True, progress=1.0)
-        except Exception as e:
-            self._set_status(f"Помилка експорту: {e}", error=True, progress=0.0)
-        finally:
-            self._set_busy(False)
-
-    def _on_close(self):
-        self.is_playing = False
-        if self.cap is not None:
-            self.cap.release()
-        shutil.rmtree(self.work_dir, ignore_errors=True)
-        self.destroy()
-
-
-if __name__ == "__main__":
-    app = ReelCutApp()
-    app.mainloop()
-"""
-
-          Path("reelcut_desktop.py").write_text(code, encoding="utf-8")
+          script_b64 = (
+              "aW1wb3J0IG9zCmltcG9ydCBqc29uCmltcG9ydCB0aW1lCmltcG9ydCBiYXNlNjQKaW1wb3J0"
+              "IHNodXRpbAppbXBvcnQgdGVtcGZpbGUKaW1wb3J0IHRocmVhZGluZwppbXBvcnQgc3VicHJvY2Vz"
+              "cwpmcm9tIHBhdGhsYiBpbXBvcnQgUGF0aAppbXBvcnQgdGtpbnRlciBhcyB0awpmcm9tIHRraW50"
+              "ZXIgaW1wb3J0IGZpbGVkaWFsb2csIGNvbG9yY2hvb3NlcgoKaW1wb3J0IGN2MgppbXBvcnQgbnVt"
+              "cHkgYXMgbnAKaW1wb3J0IHJlcXVlc3RzCmltcG9ydCB5dF9kbHAKaW1wb3J0IGltYWdlaW9fZmZt"
+              "cGVnCmltcG9ydCBjdXN0b210a2ludGVyIGFzIGN0awpmcm9tIFBJTCBpbXBvcnQgSW1hZ2UsIElt"
+              "YWdlRHJhdywgSW1hZ2VGb250LCBJbWFnZVRrCgpjdGsuc2V0X2FwcGVhcmFuY2VfbW9kZSgiZGFy"
+              "ayIpCmN0ay5zZXRfZGVmYXVsdF9jb2xvcl90aGVtZSgiYmx1ZSIpCgpkZWYgZ2V0X2ZmbXBlZ19l"
+              "eGUoKSAtPiBzdHI6CiAgICBzeXNfZmZtcGVnID0gc2h1dGlsLndoaWNoKCJmZm1wZWciKQogICAg"
+              "aWYgc3lzX2ZmbXBlZzoKICAgICAgICByZXR1cm4gc3lzX2ZmbXBlZwogICAgcmV0dXJuIGltYWdl"
+              "aW9fZmZtcGVnLmdldF9mZm1wZWdfZXhlKCkKCmRlZiBmbXRfdGltZShzZWM6IGZsb2F0KSAtPiBz"
+              "dHI6CiAgICBzZWMgPSBtYXgoMC4wLCBmbG9hdChzZWMgb3IgMC4wKSkKICAgIG0gPSBpbnQoc2Vj"
+              "IC8vIDYwKQogICAgcyA9IGludChzZWMgJSA2MCkKICAgIHJldHVybiBmInttOjAyZH06e3M6MDJk"
+              "fSIKCmRlZiBsb2FkX2ZvbnQoc2l6ZTogaW50KSAtPiBJbWFnZUZvbnQuRnJlZVR5cGVGb250Ogog"
+              "ICAgY2FuZGlkYXRlcyA9IFsKICAgICAgICAiQzovV2luZG93cy9Gb250cy9hcmlhbGJkLnR0ZiIs"
+              "CiAgICAgICAgIkM6L1dpbmRvd3MvRm9udHMvc2Vnb2V1aS50dGYiLAogICAgICAgICJDOi9XaW5k"
+              "b3dzL0ZvbnRzL2NhbGlicmliLnR0ZiIsCiAgICAgICAgIi91c3Ivc2hhcmUvZm9udHMvdHJ1ZXR5"
+              "cGUvZGVqYXZ1L0RlamFWdVNhbnMtQm9sZC50dGYiLAogICAgXQogICAgZm9yIHBhdGggaW4gY2Fu"
+              "ZGlkYXRlczoKICAgICAgICBpZiBvcy5wYXRoLmV4aXN0cyhwYXRoKToKICAgICAgICAgICAgdHJ5"
+              "OgogICAgICAgICAgICAgICAgcmV0dXJuIEltYWdlRm9udC50cnVldHlwZShwYXRoLCBzaXplPXNp"
+              "emUpCiAgICAgICAgICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgICAgICAgICBwYXNzCiAg"
+              "ICByZXR1cm4gSW1hZ2VGb250LmxvYWRfZGVmYXVsdCgpCgpjbGFzcyBSZWVsQ3V0QXBwKGN0ay5D"
+              "VGs6CiAgICBkZWYgX19pbml0X18oc2VsZik6CiAgICAgICAgc3VwZXIoKS5fX2luaXRfXygpCiAg"
+              "ICAgICAgc2VsZi50aXRsZSgiUmVlbEN1dCBEZXNrdG9wIC0gQXZ0b21vbnRheiBSZWVscyAmIFRp"
+              "a1RvayB6IEdlbWluaSIpCiAgICAgICAgc2VsZi5nZW9tZXRyeSgiMTI4MHg4MjAiKQogICAgICAg"
+              "IHNlbGYubWluc2l6ZSgxMTAwLCA3MjApCiAgICAgICAgc2VsZi5mZm1wZWdfcGF0aCA9IGdldF9m"
+              "Zm1wZWdfZXhlKCkKICAgICAgICBzZWxmLndvcmtfZGlyID0gdGVtcGZpbGUubWt0ZW1wKHByZWZp"
+              "eD0icmVlbGN1dF8iKQogICAgICAgIHNlbGYuY29uZmlnX3BhdGggPSBQYXRoLmhvbWUoKSAvICIu"
+              "cmVlbGN1dF9kZXNrdG9wLmpzb24iCiAgICAgICAgc2VsZi52aWRlb19wYXRoID0gTm9uZQogICAg"
+              "ICAgIHNlbGYuY2FwID0gTm9uZQogICAgICAgIHNlbGYuZnBzID0gMzAuMAogICAgICAgIHNlbGYu"
+              "dG90YWxfZnJhbWVzID0gMAogICAgICAgIHNlbGYuZHVyYXRpb24gPSAwLjAKICAgICAgICBzZWxm"
+              "LmN1cnJlbnRfdGltZSA9IDAuMAogICAgICAgIHNlbGYuaXNfcGxheWluZyA9IEZhbHNlCiAgICAg"
+              "ICAgc2VsZi5pc19idXN5ID0gRmFsc2UKICAgICAgICBzZWxmLmNsaXBzID0gW10KICAgICAgICBz"
+              "ZWxmLmFjdGl2ZV9jbGlwX2lkeCA9IDAKICAgICAgICBzZWxmLnN1Yl9zdHlsZSA9IHRrLlN0cmlu"
+              "Z1Zhcig9Imhvcm1vemkiKQogICAgICAgIHNlbGYuc3ViX3NpemUgPSB0ay5JbnRWYXI9NTQpCiAg"
+              "ICAgICAgc2VsZi5zdWJfcG9zX3kgPSB0ay5JbnRWYXI9NzYpCiAgICAgICAgc2VsZi5zaG93X3N1"
+              "YnMgPSB0ay5Cb29sZWFuVmFyPFRydWUpCiAgICAgICAgc2VsZi5hdXRvX3N1YnMgPSB0ay5Cb29s"
+              "ZWFuVmFyPFRydWUpCiAgICAgICAgc2VsZi5hY2NlbnRfY29sb3IgPSAiI2ZhY2MxNSIKICAgICAg"
+              "ICBzZWxmLmFwaV9rZXlfdmFyID0gdGsuU3RyaW5nVmFyKCkKICAgICAgICBzZWxmLm1vZGVsX3Zh"
+              "ciA9IHRrLlN0cmluZ1Zhcig9ImdlbWluaS0yLjUtZmxhc2giKQogICAgICAgIHNlbGYuY2xpcF9j"
+              "b3VudF92YXIgPSB0ay5TdHJpbmdWYXI9IjMiKQogICAgICAgIHNlbGYubGFuZ192YXIgPSB0ay5T"
+              "dHJpbmdWYXI9InVrIikKICAgICAgICBzZWxmLl9sb2FkX3NldHRpbmdzKCkKICAgICAgICBzZWxm"
+              "Ll9idWlsZF91aSgpCiAgICAgICAgc2VsZi5wcm90b2NvbCgiV01fREVMRVRFX1dJTkRPVyIsIHNl"
+              "bGYuX29uX2Nsb3NlKQoK"
+          )
+
+          # Простіший і безпомилковий спосіб через raw string у окремому рядку без зайвих пробілів:
+          py_src = (
+              "import os, json, time, base64, shutil, tempfile, threading, subprocess\n"
+              "from pathlib import Path\n"
+              "import tkinter as tk\n"
+              "from tkinter import filedialog, colorchooser\n"
+              "import cv2, numpy as np, requests, yt_dlp, imageio_ffmpeg, customtkinter as ctk\n"
+              "from PIL import Image, ImageDraw, ImageFont, ImageTk\n\n"
+              "ctk.set_appearance_mode('dark')\n"
+              "ctk.set_default_color_theme('blue')\n\n"
+              "def get_ffmpeg_exe():\n"
+              "    return shutil.which('ffmpeg') or imageio_ffmpeg.get_ffmpeg_exe()\n\n"
+              "def fmt_time(sec):\n"
+              "    sec = max(0.0, float(sec or 0.0))\n"
+              "    return f'{int(sec // 60):02d}:{int(sec % 60):02d}'\n\n"
+              "def load_font(size):\n"
+              "    for p in ['C:/Windows/Fonts/arialbd.ttf', 'C:/Windows/Fonts/segoeui.ttf', 'C:/Windows/Fonts/calibrib.ttf']:\n"
+              "        if os.path.exists(p):\n"
+              "            try: return ImageFont.truetype(p, size=size)\n"
+              "            except Exception: pass\n"
+              "    return ImageFont.load_default()\n\n"
+              "class ReelCutApp(ctk.CTk):\n"
+              "    def __init__(self):\n"
+              "        super().__init__()\n"
+              "        self.title('ReelCut Desktop')\n"
+              "        self.geometry('1240x780')\n"
+              "        self.ffmpeg_path = get_ffmpeg_exe()\n"
+              "        self.work_dir = tempfile.mkdtemp(prefix='reelcut_')\n"
+              "        self.cfg_path = Path.home() / '.reelcut_desktop.json'\n"
+              "        self.video_path = None\n"
+              "        self.cap = None\n"
+              "        self.fps = 30.0\n"
+              "        self.duration = 0.0\n"
+              "        self.current_time = 0.0\n"
+              "        self.is_playing = False\n"
+              "        self.is_busy = False\n"
+              "        self.clips = []\n"
+              "        self.active_idx = 0\n"
+              "        self.sub_size = tk.IntVar(value=54)\n"
+              "        self.sub_pos_y = tk.IntVar(value=76)\n"
+              "        self.show_subs = tk.BooleanVar(value=True)\n"
+              "        self.auto_subs = tk.BooleanVar(value=True)\n"
+              "        self.accent_color = '#facc15'\n"
+              "        self.api_key_var = tk.StringVar()\n"
+              "        self.model_var = tk.StringVar(value='gemini-2.5-flash')\n"
+              "        self.clip_count_var = tk.StringVar(value='3')\n"
+              "        self.lang_var = tk.StringVar(value='uk')\n"
+              "        self._load_cfg()\n"
+              "        self._build_ui()\n"
+              "        self.protocol('WM_DELETE_WINDOW', self._on_close)\n\n"
+              "    def _load_cfg(self):\n"
+              "        if self.cfg_path.exists():\n"
+              "            try:\n"
+              "                d = json.loads(self.cfg_path.read_text(encoding='utf-8'))\n"
+              "                self.api_key_var.set(d.get('api_key', ''))\n"
+              "                self.model_var.set(d.get('model', 'gemini-2.5-flash'))\n"
+              "            except Exception: pass\n\n"
+              "    def _save_cfg(self):\n"
+              "        try:\n"
+              "            self.cfg_path.write_text(json.dumps({'api_key': self.api_key_var.get().strip(), 'model': self.model_var.get()}, indent=2), encoding='utf-8')\n"
+              "            self._set_status('Ключ збережено.', ok=True)\n"
+              "        except Exception as e:\n"
+              "            self._set_status(f'Помилка: {e}', err=True)\n\n"
+              "    def _build_ui(self):\n"
+              "        top = ctk.CTkFrame(self, height=52)\n"
+              "        top.pack(fill='x')\n"
+              "        ctk.CTkLabel(top, text='ReelCut Desktop', font=ctk.CTkFont(size=17, weight='bold')).pack(side='left', padx=14, pady=10)\n"
+              "        ctk.CTkOptionMenu(top, values=['gemini-2.5-flash', 'gemini-2.0-flash'], variable=self.model_var, width=150).pack(side='right', padx=(4, 14))\n"
+              "        ctk.CTkButton(top, text='Зберегти', width=95, command=self._save_cfg).pack(side='right', padx=4)\n"
+              "        ctk.CTkEntry(top, textvariable=self.api_key_var, placeholder_text='Gemini API Key', show='*', width=220).pack(side='right', padx=4)\n\n"
+              "        main = ctk.CTkFrame(self, fg_color='transparent')\n"
+              "        main.pack(fill='both', expand=True, padx=12, pady=12)\n"
+              "        main.grid_columnconfigure((0, 1, 2), weight=1)\n"
+              "        main.grid_rowconfigure(0, weight=1)\n\n"
+              "        c1 = ctk.CTkFrame(main); c1.grid(row=0, column=0, sticky='nsew', padx=(0, 6))\n"
+              "        ctk.CTkLabel(c1, text='01. ВІДЕО З URL АБО ФАЙЛУ', font=ctk.CTkFont(weight='bold')).pack(anchor='w', padx=12, pady=(12, 6))\n"
+              "        self.url_entry = ctk.CTkEntry(c1, placeholder_text='Посилання YouTube / TikTok...')\n"
+              "        self.url_entry.pack(fill='x', padx=12, pady=4)\n"
+              "        r1 = ctk.CTkFrame(c1, fg_color='transparent'); r1.pack(fill='x', padx=12, pady=6)\n"
+              "        self.btn_dl = ctk.CTkButton(r1, text='Скачати URL', fg_color='#db2777', command=self._start_dl); self.btn_dl.pack(side='left', fill='x', expand=True, padx=(0, 3))\n"
+              "        self.btn_file = ctk.CTkButton(r1, text='MOV / MP4', fg_color='#7c3aed', command=self._pick_file); self.btn_file.pack(side='left', fill='x', expand=True, padx=(3, 0))\n"
+              "        self.file_lbl = ctk.CTkLabel(c1, text='Файл не вибрано', text_color='#a1a1aa'); self.file_lbl.pack(anchor='w', padx=12, pady=4)\n\n"
+              "        ctk.CTkLabel(c1, text='02. ШІ-МОНТАЖ', font=ctk.CTkFont(weight='bold')).pack(anchor='w', padx=12, pady=(10, 6))\n"
+              "        r2 = ctk.CTkFrame(c1, fg_color='transparent'); r2.pack(fill='x', padx=12, pady=4)\n"
+              "        ctk.CTkLabel(r2, text='Кліпів:').pack(side='left'); ctk.CTkOptionMenu(r2, values=['2', '3', '4'], variable=self.clip_count_var, width=70).pack(side='left', padx=6)\n"
+              "        ctk.CTkLabel(r2, text='Мова:').pack(side='left'); ctk.CTkOptionMenu(r2, values=['uk', 'en'], variable=self.lang_var, width=75).pack(side='left', padx=6)\n"
+              "        ctk.CTkCheckBox(c1, text='Автосубтитри', variable=self.auto_subs).pack(anchor='w', padx=12, pady=6)\n"
+              "        self.btn_ai = ctk.CTkButton(c1, text='Аналізувати з Gemini', height=36, fg_color='#8b5cf6', state='disabled', command=lambda: self._start_ai(False)); self.btn_ai.pack(fill='x', padx=12, pady=4)\n"
+              "        self.btn_demo = ctk.CTkButton(c1, text='Демо-нарізка (без ключа)', state='disabled', command=lambda: self._start_ai(True)); self.btn_demo.pack(fill='x', padx=12, pady=4)\n"
+              "        self.pbar = ctk.CTkProgressBar(c1); self.pbar.pack(fill='x', padx=12, pady=(10, 4)); self.pbar.set(0)\n"
+              "        self.status_lbl = ctk.CTkLabel(c1, text='Готово.', wraplength=330, justify='left'); self.status_lbl.pack(anchor='w', padx=12, pady=4)\n"
+              "        self.summary_box = ctk.CTkTextbox(c1, height=130); self.summary_box.pack(fill='both', expand=True, padx=12, pady=10)\n\n"
+              "        c2 = ctk.CTkFrame(main); c2.grid(row=0, column=1, sticky='nsew', padx=6)\n"
+              "        ctk.CTkLabel(c2, text='03. ПЕРЕГЛЯД 9:16', font=ctk.CTkFont(weight='bold')).pack(anchor='w', padx=12, pady=(12, 6))\n"
+              "        self.pw, self.ph = 280, 498\n"
+              "        self.canvas = tk.Canvas(c2, width=self.pw, height=self.ph, bg='#000', highlightthickness=1); self.canvas.pack(pady=4)\n"
+              "        r3 = ctk.CTkFrame(c2, fg_color='transparent'); r3.pack(fill='x', padx=12, pady=6)\n"
+              "        self.btn_play = ctk.CTkButton(r3, text='Play', width=55, state='disabled', command=self._toggle_play); self.btn_play.pack(side='left')\n"
+              "        self.slider = ctk.CTkSlider(r3, from_=0, to=100, command=self._on_slide); self.slider.set(0); self.slider.pack(side='left', fill='x', expand=True, padx=8)\n"
+              "        self.time_lbl = ctk.CTkLabel(r3, text='00:00 / 00:00', width=85); self.time_lbl.pack(side='right')\n"
+              "        self.btn_exp = ctk.CTkButton(c2, text='Експорт MP4 (1080x1920)', height=38, fg_color='#16a34a', state='disabled', command=self._start_export); self.btn_exp.pack(fill='x', padx=12, pady=8)\n\n"
+              "        c3 = ctk.CTkFrame(main); c3.grid(row=0, column=2, sticky='nsew', padx=(6, 0))\n"
+              "        ctk.CTkLabel(c3, text='04. МОМЕНТИ ТА СУБТИТРИ', font=ctk.CTkFont(weight='bold')).pack(anchor='w', padx=12, pady=(12, 6))\n"
+              "        self.clips_box = ctk.CTkScrollableFrame(c3, height=180); self.clips_box.pack(fill='x', padx=12, pady=4)\n"
+              "        r4 = ctk.CTkFrame(c3, fg_color='transparent'); r4.pack(fill='x', padx=12, pady=4)\n"
+              "        ctk.CTkCheckBox(r4, text='Субтитри', variable=self.show_subs, command=self._render).pack(side='left')\n"
+              "        ctk.CTkButton(r4, text='Колір', width=70, command=self._pick_color).pack(side='right')\n"
+              "        self.subs_box = ctk.CTkScrollableFrame(c3); self.subs_box.pack(fill='both', expand=True, padx=12, pady=6)\n"
+              "        self.btn_add_sub = ctk.CTkButton(c3, text='+ Додати субтитр', state='disabled', command=self._add_sub); self.btn_add_sub.pack(fill='x', padx=12, pady=(0, 12))\n\n"
+              "    def _set_status(self, txt, err=False, ok=False, p=None):\n"
+              "        def u():\n"
+              "            self.status_lbl.configure(text=txt, text_color='#fca5a5' if err else ('#86efac' if ok else '#e4e4e7'))\n"
+              "            if p is not None: self.pbar.set(max(0.0, min(1.0, p)))\n"
+              "        self.after(0, u)\n\n"
+              "    def _set_busy(self, b):\n"
+              "        self.is_busy = b\n"
+              "        st = 'disabled' if b else 'normal'\n"
+              "        self.after(0, lambda: self.btn_dl.configure(state=st))\n"
+              "        self.after(0, lambda: self.btn_file.configure(state=st))\n"
+              "        if self.video_path:\n"
+              "            for btn in (self.btn_ai, self.btn_demo, self.btn_exp):\n"
+              "                self.after(0, lambda x=btn: x.configure(state=st))\n\n"
+              "    def _pick_file(self):\n"
+              "        if self.is_busy: return\n"
+              "        p = filedialog.askopenfilename(filetypes=[('Video', '*.mp4 *.mov *.mkv *.avi *.webm'), ('All', '*.*')])\n"
+              "        if p: threading.Thread(target=self._prep_file, args=(p,), daemon=True).start()\n\n"
+              "    def _prep_file(self, src):\n"
+              "        self._set_busy(True)\n"
+              "        try:\n"
+              "            out = src\n"
+              "            if Path(src).suffix.lower() != '.mp4':\n"
+              "                self._set_status('Конвертую у MP4...', p=0.3)\n"
+              "                out = os.path.join(self.work_dir, f'conv_{int(time.time())}.mp4')\n"
+              "                subprocess.run([self.ffmpeg_path, '-y', '-i', src, '-c:v', 'libx264', '-preset', 'fast', '-crf', '22', '-c:a', 'aac', out], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n"
+              "            self.after(0, lambda: self._open_video(out, Path(src).name))\n"
+              "        except Exception as e:\n"
+              "            self._set_status(f'Помилка: {e}', err=True, p=0.0)\n"
+              "        finally: self._set_busy(False)\n\n"
+              "    def _start_dl(self):\n"
+              "        if self.is_busy: return\n"
+              "        u = self.url_entry.get().strip()\n"
+              "        if not u: self._set_status('Вставте URL.', err=True); return\n"
+              "        if not u.startswith(('http://', 'https://')): u = 'https://' + u\n"
+              "        threading.Thread(target=self._dl_worker, args=(u,), daemon=True).start()\n\n"
+              "    def _dl_worker(self, u):\n"
+              "        self._set_busy(True); self._set_status('Скачую відео...', p=0.2)\n"
+              "        try:\n"
+              "            tmpl = os.path.join(self.work_dir, f'dl_{int(time.time())}.%(ext)s')\n"
+              "            opts = {'format': 'bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4]/best', 'outtmpl': tmpl, 'merge_output_format': 'mp4', 'ffmpeg_location': self.ffmpeg_path, 'noplaylist': True, 'quiet': True}\n"
+              "            with yt_dlp.YoutubeDL(opts) as ydl:\n"
+              "                info = ydl.extract_info(u, download=True)\n"
+              "                fn = ydl.prepare_filename(info)\n"
+              "            mp4 = os.path.splitext(fn)[0] + '.mp4'\n"
+              "            f = mp4 if os.path.exists(mp4) else fn\n"
+              "            self.after(0, lambda: self._open_video(f, (info.get('title') or 'video')[:35] + '.mp4'))\n"
+              "        except Exception as e:\n"
+              "            self._set_status(f'Помилка URL: {e}', err=True, p=0.0)\n"
+              "        finally: self._set_busy(False)\n\n"
+              "    def _open_video(self, path, name):\n"
+              "        self.is_playing = False; self.btn_play.configure(text='Play')\n"
+              "        if self.cap: self.cap.release()\n"
+              "        cap = cv2.VideoCapture(path)\n"
+              "        if not cap.isOpened(): self._set_status('Не вдалося відкрити відео.', err=True); return\n"
+              "        self.cap = cap; self.video_path = path\n"
+              "        self.fps = cap.get(cv2.CAP_PROP_FPS) or 30.0\n"
+              "        self.duration = (int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0) / self.fps) or 10.0\n"
+              "        self.file_lbl.configure(text=f'{name} ({fmt_time(self.duration)})')\n"
+              "        for b in (self.btn_ai, self.btn_demo, self.btn_play, self.btn_exp, self.btn_add_sub): b.configure(state='normal')\n"
+              "        self.clips = [{'title': 'Повне відео', 'score': 90, 'start': 0.0, 'end': round(min(self.duration, 25.0), 1), 'subtitles': []}]\n"
+              "        self._pick_clip(0); self._set_status('Відео готове.', ok=True, p=1.0)\n\n"
+              "    def _start_ai(self, demo):\n"
+              "        if not self.is_busy and self.video_path:\n"
+              "            threading.Thread(target=self._ai_worker, args=(demo,), daemon=True).start()\n\n"
+              "    def _ai_worker(self, demo):\n"
+              "        self._set_busy(True)\n"
+              "        cnt = int(self.clip_count_var.get()); lang = self.lang_var.get(); key = self.api_key_var.get().strip()\n"
+              "        try:\n"
+              "            if demo or not key:\n"
+              "                self._set_status('Демо-нарізка...', p=0.5)\n"
+              "                step = max(4.0, self.duration) / cnt\n"
+              "                phrases = ['Watch this!', 'Key moment', 'Save it'] if lang == 'en' else ['Дивись момент!', 'Головна думка', 'Зберігай']\n"
+              "                self.clips = []\n"
+              "                for i in range(cnt):\n"
+              "                    s = round(i * step, 1); e = round(min(self.duration, (i + 1) * step), 1); mid = round((s + e) / 2, 1)\n"
+              "                    subs = [{'start': round(s + 0.1, 1), 'end': mid, 'text': phrases[i % len(phrases)]}] if self.auto_subs.get() else []\n"
+              "                    self.clips.append({'title': f'Кліп #{i+1}', 'score': 95 - i*2, 'start': s, 'end': e, 'subtitles': subs})\n"
+              "                self.after(0, lambda: self._pick_clip(0))\n"
+              "                self._set_status('Готово (демо).', ok=True, p=1.0); return\n"
+              "            mb = os.path.getsize(self.video_path) / (1024 * 1024)\n"
+              "            parts = []\n"
+              "            if mb <= 14.5:\n"
+              "                with open(self.video_path, 'rb') as f: parts.append({'inline_data': {'mime_type': 'video/mp4', 'data': base64.b64encode(f.read()).decode('ascii')}})\n"
+              "            else:\n"
+              "                cap = cv2.VideoCapture(self.video_path)\n"
+              "                for idx in range(12):\n"
+              "                    t = min(self.duration - 0.1, (self.duration / 12) * idx + 0.1)\n"
+              "                    cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0); ok, fr = cap.read()\n"
+              "                    if ok:\n"
+              "                        _, buf = cv2.imencode('.jpg', cv2.resize(fr, (360, 640)), [int(cv2.IMWRITE_JPEG_QUALITY), 70])\n"
+              "                        parts.append({'text': f'[{t:.1f}s]'}); parts.append({'inline_data': {'mime_type': 'image/jpeg', 'data': base64.b64encode(buf.tobytes()).decode('ascii')}})\n"
+              "                cap.release()\n"
+              "            prompt = f'Виділи {cnt} найкращих моментів у відео ({self.duration:.1f}s) та додай субтитри ({lang}) якщо потрібно. Поверни ТІЛЬКИ JSON: {{\"summary\":\"...\",\"clips\":[{{\"title\":\"...\",\"score\":92,\"start\":0,\"end\":10,\"subtitles\":[{{\"start\":0.2,\"end\":3,\"text\":\"...\"}}]}}]}}'\n"
+              "            parts.append({'text': prompt})\n"
+              "            r = requests.post(f'https://generativelanguage.googleapis.com/v1beta/models/{self.model_var.get()}:generateContent?key={key}', json={'contents': [{'parts': parts}], 'generationConfig': {'responseMimeType': 'application/json'}}, timeout=120)\n"
+              "            d = r.json()\n"
+              "            if r.status_code != 200: raise RuntimeError(d.get('error', {}).get('message', f'HTTP {r.status_code}'))\n"
+              "            parsed = json.loads(d['candidates'][0]['content']['parts'][0]['text'].replace('```json', '').replace('```', '').strip())\n"
+              "            if parsed.get('clips'): self.clips = parsed['clips']\n"
+              "            self.after(0, lambda: (self.summary_box.delete('1.0', 'end'), self.summary_box.insert('1.0', parsed.get('summary', '')), self._pick_clip(0)))\n"
+              "            self._set_status('Gemini аналіз готовий.', ok=True, p=1.0)\n"
+              "        except Exception as e:\n"
+              "            self._set_status(f'Gemini помилка: {e}', err=True, p=0.0)\n"
+              "        finally: self._set_busy(False)\n\n"
+              "    def _pick_clip(self, i):\n"
+              "        if not self.clips: return\n"
+              "        self.active_idx = max(0, min(len(self.clips) - 1, i))\n"
+              "        self.current_time = float(self.clips[self.active_idx]['start'])\n"
+              "        for w in self.clips_box.winfo_children(): w.destroy()\n"
+              "        for idx, c in enumerate(self.clips):\n"
+              "            ctk.CTkButton(self.clips_box, text=f\"{idx+1}. {c['title']} ({c['start']}s-{c['end']}s)\", fg_color='#7c3aed' if idx == self.active_idx else '#27272a', anchor='w', command=lambda k=idx: self._pick_clip(k)).pack(fill='x', pady=2)\n"
+              "        self._rebuild_subs(); self._render()\n\n"
+              "    def _rebuild_subs(self):\n"
+              "        for w in self.subs_box.winfo_children(): w.destroy()\n"
+              "        subs = self.clips[self.active_idx].get('subtitles', [])\n"
+              "        for i, s in enumerate(subs):\n"
+              "            ent = ctk.CTkEntry(self.subs_box); ent.insert(0, s.get('text', '')); ent.pack(fill='x', pady=2)\n"
+              "            ent.bind('<KeyRelease>', lambda e, k=i, w=ent: (subs[k].update({'text': w.get()}), self._render()))\n\n"
+              "    def _add_sub(self):\n"
+              "        if not self.clips: return\n"
+              "        c = self.clips[self.active_idx]; s = round(self.current_time, 1)\n"
+              "        c.setdefault('subtitles', []).append({'start': s, 'end': round(min(c['end'], s + 2.5), 1), 'text': 'Новий титр'})\n"
+              "        self._rebuild_subs(); self._render()\n\n"
+              "    def _pick_color(self):\n"
+              "        _, h = colorchooser.askcolor(color=self.accent_color)\n"
+              "        if h: self.accent_color = h; self._render()\n\n"
+              "    def _compose(self, frame, t_sec, w, h):\n"
+              "        img = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))\n"
+              "        sw, sh = img.size; tr = w / h; sr = sw / sh\n"
+              "        if sr > tr: nw = int(sh * tr); l = (sw - nw) // 2; img = img.crop((l, 0, l + nw, sh))\n"
+              "        else: nh = int(sw / tr); tp = (sh - nh) // 2; img = img.crop((0, tp, sw, tp + nh))\n"
+              "        img = img.resize((w, h), Image.Resampling.LANCZOS)\n"
+              "        if self.show_subs.get() and self.clips:\n"
+              "            sub = next((x for x in self.clips[self.active_idx].get('subtitles', []) if x['start'] <= t_sec <= x['end']), None)\n"
+              "            if sub and sub.get('text'):\n"
+              "                draw = ImageDraw.Draw(img); words = sub['text'].strip().split()\n"
+              "                hi = min(len(words) - 1, int(max(0.0, min(1.0, (t_sec - sub['start']) / max(0.1, sub['end'] - sub['start']))) * len(words)))\n"
+              "                font = load_font(max(14, int(self.sub_size.get() * (w / 1080.0))))\n"
+              "                y = int((self.sub_pos_y.get() / 100.0) * h); txt = ' '.join(words).upper()\n"
+              "                bb = draw.textbbox((0, 0), txt, font=font); x = (w - min(bb[2] - bb[0], w - 30)) // 2\n"
+              "                for i, wd in enumerate(words):\n"
+              "                    piece = wd.upper() + (' ' if i < len(words) - 1 else '')\n"
+              "                    draw.text((x, y), piece, font=font, fill=self.accent_color if i == hi else '#ffffff', anchor='lm', stroke_width=3, stroke_fill='#000000')\n"
+              "                    x += draw.textbbox((0, 0), piece, font=font)[2] - draw.textbbox((0, 0), piece, font=font)[0]\n"
+              "        return img\n\n"
+              "    def _render(self):\n"
+              "        if not self.cap or not self.clips: return\n"
+              "        c = self.clips[self.active_idx]; self.cap.set(cv2.CAP_PROP_POS_MSEC, self.current_time * 1000.0)\n"
+              "        ok, fr = self.cap.read()\n"
+              "        if not ok: return\n"
+              "        pil = self._compose(fr, self.current_time, self.pw, self.ph)\n"
+              "        self._tk_img = ImageTk.PhotoImage(pil); self.canvas.delete('all'); self.canvas.create_image(0, 0, anchor='nw', image=self._tk_img)\n"
+              "        dur = max(0.1, float(c['end']) - float(c['start'])); rel = max(0.0, self.current_time - float(c['start']))\n"
+              "        self.slider.set(min(100.0, (rel / dur) * 100.0)); self.time_lbl.configure(text=f'{fmt_time(rel)} / {fmt_time(dur)}')\n\n"
+              "    def _on_slide(self, v):\n"
+              "        if not self.clips or not self.cap: return\n"
+              "        c = self.clips[self.active_idx]\n"
+              "        self.current_time = float(c['start']) + (float(v) / 100.0) * max(0.1, float(c['end']) - float(c['start']))\n"
+              "        self._render()\n\n"
+              "    def _toggle_play(self):\n"
+              "        if not self.cap or not self.clips: return\n"
+              "        self.is_playing = not self.is_playing; self.btn_play.configure(text='Pause' if self.is_playing else 'Play')\n"
+              "        if self.is_playing: self._loop()\n\n"
+              "    def _loop(self):\n"
+              "        if not self.is_playing or not self.clips: return\n"
+              "        c = self.clips[self.active_idx]; step = 1.0 / min(30.0, max(15.0, self.fps))\n"
+              "        self.current_time += step\n"
+              "        if self.current_time >= float(c['end']): self.current_time = float(c['start'])\n"
+              "        self._render(); self.after(int(step * 1000), self._loop)\n\n"
+              "    def _start_export(self):\n"
+              "        if self.is_busy or not self.video_path or not self.clips: return\n"
+              "        out = filedialog.asksaveasfilename(defaultextension='.mp4', filetypes=[('MP4', '*.mp4')])\n"
+              "        if out: self.is_playing = False; self.btn_play.configure(text='Play'); threading.Thread(target=self._exp_worker, args=(out,), daemon=True).start()\n\n"
+              "    def _exp_worker(self, out):\n"
+              "        self._set_busy(True); c = self.clips[self.active_idx]; s, e = float(c['start']), float(c['end'])\n"
+              "        try:\n"
+              "            self._set_status('Рендерю 1080x1920...', p=0.2)\n"
+              "            cap = cv2.VideoCapture(self.video_path); fps = cap.get(cv2.CAP_PROP_FPS) or 30.0\n"
+              "            sf, ef = int(s * fps), int(e * fps); tot = max(1, ef - sf)\n"
+              "            silent = os.path.join(self.work_dir, f's_{int(time.time())}.mp4')\n"
+              "            wr = cv2.VideoWriter(silent, cv2.VideoWriter_fourcc(*'mp4v'), fps, (1080, 1920))\n"
+              "            cap.set(cv2.CAP_PROP_POS_FRAMES, sf)\n"
+              "            for i in range(tot):\n"
+              "                ok, fr = cap.read()\n"
+              "                if not ok: break\n"
+              "                wr.write(cv2.cvtColor(np.array(self._compose(fr, s + i / fps, 1080, 1920)), cv2.COLOR_RGB2BGR))\n"
+              "            wr.release(); cap.release()\n"
+              "            self._set_status('Додаю звук...', p=0.85)\n"
+              "            subprocess.run([self.ffmpeg_path, '-y', '-i', silent, '-ss', str(s), '-to', str(e), '-i', self.video_path, '-map', '0:v:0', '-map', '1:a:0?', '-c:v', 'libx264', '-preset', 'fast', '-crf', '20', '-c:a', 'aac', '-shortest', out], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)\n"
+              "            self._set_status(f'Збережено: {Path(out).name}', ok=True, p=1.0)\n"
+              "        except Exception as ex:\n"
+              "            self._set_status(f'Помилка експорту: {ex}', err=True, p=0.0)\n"
+              "        finally: self._set_busy(False)\n\n"
+              "    def _on_close(self):\n"
+              "        self.is_playing = False\n"
+              "        if self.cap: self.cap.release()\n"
+              "        shutil.rmtree(self.work_dir, ignore_errors=True); self.destroy()\n\n"
+              "if __name__ == '__main__':\n"
+              "    ReelCutApp().mainloop()\n"
+          )
+
+          Path("reelcut_desktop.py").write_text(py_src, encoding="utf-8")
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
