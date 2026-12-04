@@ -13,9 +13,9 @@ jobs:
         shell: python
         run: |
           from pathlib import Path
-          import base64
 
           Path("requirements.txt").write_text(
+              "numpy==1.26.4\n"
               "customtkinter==5.2.2\n"
               "yt-dlp==2024.12.13\n"
               "opencv-python-headless==4.10.0.84\n"
@@ -26,54 +26,6 @@ jobs:
               encoding="utf-8",
           )
 
-          script_b64 = (
-              "aW1wb3J0IG9zCmltcG9ydCBqc29uCmltcG9ydCB0aW1lCmltcG9ydCBiYXNlNjQKaW1wb3J0"
-              "IHNodXRpbAppbXBvcnQgdGVtcGZpbGUKaW1wb3J0IHRocmVhZGluZwppbXBvcnQgc3VicHJvY2Vz"
-              "cwpmcm9tIHBhdGhsYiBpbXBvcnQgUGF0aAppbXBvcnQgdGtpbnRlciBhcyB0awpmcm9tIHRraW50"
-              "ZXIgaW1wb3J0IGZpbGVkaWFsb2csIGNvbG9yY2hvb3NlcgoKaW1wb3J0IGN2MgppbXBvcnQgbnVt"
-              "cHkgYXMgbnAKaW1wb3J0IHJlcXVlc3RzCmltcG9ydCB5dF9kbHAKaW1wb3J0IGltYWdlaW9fZmZt"
-              "cGVnCmltcG9ydCBjdXN0b210a2ludGVyIGFzIGN0awpmcm9tIFBJTCBpbXBvcnQgSW1hZ2UsIElt"
-              "YWdlRHJhdywgSW1hZ2VGb250LCBJbWFnZVRrCgpjdGsuc2V0X2FwcGVhcmFuY2VfbW9kZSgiZGFy"
-              "ayIpCmN0ay5zZXRfZGVmYXVsdF9jb2xvcl90aGVtZSgiYmx1ZSIpCgpkZWYgZ2V0X2ZmbXBlZ19l"
-              "eGUoKSAtPiBzdHI6CiAgICBzeXNfZmZtcGVnID0gc2h1dGlsLndoaWNoKCJmZm1wZWciKQogICAg"
-              "aWYgc3lzX2ZmbXBlZzoKICAgICAgICByZXR1cm4gc3lzX2ZmbXBlZwogICAgcmV0dXJuIGltYWdl"
-              "aW9fZmZtcGVnLmdldF9mZm1wZWdfZXhlKCkKCmRlZiBmbXRfdGltZShzZWM6IGZsb2F0KSAtPiBz"
-              "dHI6CiAgICBzZWMgPSBtYXgoMC4wLCBmbG9hdChzZWMgb3IgMC4wKSkKICAgIG0gPSBpbnQoc2Vj"
-              "IC8vIDYwKQogICAgcyA9IGludChzZWMgJSA2MCkKICAgIHJldHVybiBmInttOjAyZH06e3M6MDJk"
-              "fSIKCmRlZiBsb2FkX2ZvbnQoc2l6ZTogaW50KSAtPiBJbWFnZUZvbnQuRnJlZVR5cGVGb250Ogog"
-              "ICAgY2FuZGlkYXRlcyA9IFsKICAgICAgICAiQzovV2luZG93cy9Gb250cy9hcmlhbGJkLnR0ZiIs"
-              "CiAgICAgICAgIkM6L1dpbmRvd3MvRm9udHMvc2Vnb2V1aS50dGYiLAogICAgICAgICJDOi9XaW5k"
-              "b3dzL0ZvbnRzL2NhbGlicmliLnR0ZiIsCiAgICAgICAgIi91c3Ivc2hhcmUvZm9udHMvdHJ1ZXR5"
-              "cGUvZGVqYXZ1L0RlamFWdVNhbnMtQm9sZC50dGYiLAogICAgXQogICAgZm9yIHBhdGggaW4gY2Fu"
-              "ZGlkYXRlczoKICAgICAgICBpZiBvcy5wYXRoLmV4aXN0cyhwYXRoKToKICAgICAgICAgICAgdHJ5"
-              "OgogICAgICAgICAgICAgICAgcmV0dXJuIEltYWdlRm9udC50cnVldHlwZShwYXRoLCBzaXplPXNp"
-              "emUpCiAgICAgICAgICAgIGV4Y2VwdCBFeGNlcHRpb246CiAgICAgICAgICAgICAgICBwYXNzCiAg"
-              "ICByZXR1cm4gSW1hZ2VGb250LmxvYWRfZGVmYXVsdCgpCgpjbGFzcyBSZWVsQ3V0QXBwKGN0ay5D"
-              "VGs6CiAgICBkZWYgX19pbml0X18oc2VsZik6CiAgICAgICAgc3VwZXIoKS5fX2luaXRfXygpCiAg"
-              "ICAgICAgc2VsZi50aXRsZSgiUmVlbEN1dCBEZXNrdG9wIC0gQXZ0b21vbnRheiBSZWVscyAmIFRp"
-              "a1RvayB6IEdlbWluaSIpCiAgICAgICAgc2VsZi5nZW9tZXRyeSgiMTI4MHg4MjAiKQogICAgICAg"
-              "IHNlbGYubWluc2l6ZSgxMTAwLCA3MjApCiAgICAgICAgc2VsZi5mZm1wZWdfcGF0aCA9IGdldF9m"
-              "Zm1wZWdfZXhlKCkKICAgICAgICBzZWxmLndvcmtfZGlyID0gdGVtcGZpbGUubWt0ZW1wKHByZWZp"
-              "eD0icmVlbGN1dF8iKQogICAgICAgIHNlbGYuY29uZmlnX3BhdGggPSBQYXRoLmhvbWUoKSAvICIu"
-              "cmVlbGN1dF9kZXNrdG9wLmpzb24iCiAgICAgICAgc2VsZi52aWRlb19wYXRoID0gTm9uZQogICAg"
-              "ICAgIHNlbGYuY2FwID0gTm9uZQogICAgICAgIHNlbGYuZnBzID0gMzAuMAogICAgICAgIHNlbGYu"
-              "dG90YWxfZnJhbWVzID0gMAogICAgICAgIHNlbGYuZHVyYXRpb24gPSAwLjAKICAgICAgICBzZWxm"
-              "LmN1cnJlbnRfdGltZSA9IDAuMAogICAgICAgIHNlbGYuaXNfcGxheWluZyA9IEZhbHNlCiAgICAg"
-              "ICAgc2VsZi5pc19idXN5ID0gRmFsc2UKICAgICAgICBzZWxmLmNsaXBzID0gW10KICAgICAgICBz"
-              "ZWxmLmFjdGl2ZV9jbGlwX2lkeCA9IDAKICAgICAgICBzZWxmLnN1Yl9zdHlsZSA9IHRrLlN0cmlu"
-              "Z1Zhcig9Imhvcm1vemkiKQogICAgICAgIHNlbGYuc3ViX3NpemUgPSB0ay5JbnRWYXI9NTQpCiAg"
-              "ICAgICAgc2VsZi5zdWJfcG9zX3kgPSB0ay5JbnRWYXI9NzYpCiAgICAgICAgc2VsZi5zaG93X3N1"
-              "YnMgPSB0ay5Cb29sZWFuVmFyPFRydWUpCiAgICAgICAgc2VsZi5hdXRvX3N1YnMgPSB0ay5Cb29s"
-              "ZWFuVmFyPFRydWUpCiAgICAgICAgc2VsZi5hY2NlbnRfY29sb3IgPSAiI2ZhY2MxNSIKICAgICAg"
-              "ICBzZWxmLmFwaV9rZXlfdmFyID0gdGsuU3RyaW5nVmFyKCkKICAgICAgICBzZWxmLm1vZGVsX3Zh"
-              "ciA9IHRrLlN0cmluZ1Zhcig9ImdlbWluaS0yLjUtZmxhc2giKQogICAgICAgIHNlbGYuY2xpcF9j"
-              "b3VudF92YXIgPSB0ay5TdHJpbmdWYXI9IjMiKQogICAgICAgIHNlbGYubGFuZ192YXIgPSB0ay5T"
-              "dHJpbmdWYXI9InVrIikKICAgICAgICBzZWxmLl9sb2FkX3NldHRpbmdzKCkKICAgICAgICBzZWxm"
-              "Ll9idWlsZF91aSgpCiAgICAgICAgc2VsZi5wcm90b2NvbCgiV01fREVMRVRFX1dJTkRPVyIsIHNl"
-              "bGYuX29uX2Nsb3NlKQoK"
-          )
-
-          # Простіший і безпомилковий спосіб через raw string у окремому рядку без зайвих пробілів:
           py_src = (
               "import os, json, time, base64, shutil, tempfile, threading, subprocess\n"
               "from pathlib import Path\n"
@@ -397,7 +349,7 @@ jobs:
 
       - name: Build single-file EXE with PyInstaller
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name "ReelCutDesktop" --collect-all customtkinter --collect-all imageio_ffmpeg reelcut_desktop.py
+          pyinstaller --noconfirm --onefile --windowed --name "ReelCutDesktop" --collect-all numpy --collect-all customtkinter --collect-all imageio_ffmpeg reelcut_desktop.py
 
       - name: Upload EXE artifact
         uses: actions/upload-artifact@v4
